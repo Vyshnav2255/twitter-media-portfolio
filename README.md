@@ -48,15 +48,9 @@ This project deploys as a static site. `server.js` is only for local preview and
    - Build Command: `npm run build`
    - Output Directory: `dist`
 
-### Link preview and favicon
+### Favicon
 
-Every build makes a link preview card (`og.png`, 1200×630) and a favicon from your synced data, so they update each time you sync and redeploy. Nothing to configure on Vercel:
-
-- **Card:** your X profile picture, name, handle and your three newest visible posts. Hidden posts are skipped.
-- **Favicon:** your X profile picture, round, plus an Apple touch icon for home screens.
-- **Fallbacks:** if X images can't be downloaded during the build, the card uses your initial, and the favicon falls back to `assets/favicon.png`.
-
-The card needs the site's full URL. On Vercel it is picked up automatically. Elsewhere, set `SITE_URL` (for example `SITE_URL=https://me.example.com npm run build`) or add `"siteUrl"` to `portfolio.config.json`. Run `npm install` once before building locally.
+Every build uses your X profile picture as the favicon (round, plus an Apple touch icon for home screens), so it updates each time you sync and redeploy. If the picture can't be downloaded during the build, it falls back to `assets/favicon.png`. Run `npm install` once before building locally.
 
 The deployed site is read-only. Use local edit mode to hide/show media, then commit the updated `portfolio.config.json` and redeploy. On a deployed site, open `?edit=1` to show edit controls; those changes are saved only in that browser.
 
@@ -127,7 +121,6 @@ There is no button that deletes a post from X. When you hide a video, the portfo
 | `browserProfile` | Optional profile folder for the browser named in `browser`, for example `Default` or `Profile 1` |
 | `hiddenIds` | Legacy tweet IDs hidden from portfolio |
 | `hiddenMediaIds` | Individual media item IDs hidden from portfolio (managed via edit mode) |
-| `siteUrl` | Optional full site URL for the link preview card. Not needed on Vercel |
 
 ## Troubleshooting
 
