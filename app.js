@@ -20,14 +20,8 @@ const GRID_CONFIG = {
 };
 
 const state = {
-  cameraOffset: { x: 0, y: 0 },
-  targetOffset: { x: 0, y: 0 },
-  velocity: { x: 0, y: 0 },
-  isDragging: false,
-  previousMousePosition: { x: 0, y: 0 },
-  dragStartPosition: { x: 0, y: 0 },
-  hasDragged: false,
-  touchStart: null,
+  isPressing: false,
+  pressStart: { x: 0, y: 0 },
   lightboxOpen: false,
   lightboxCloseQueued: false,
   lightboxItem: null,
@@ -284,7 +278,7 @@ const buildMasonryLayout = () => {
   layoutItems = [];
   for (let col = 0; col < metrics.cols; col++) {
     for (let row = 0; row < columns[col].length; row++) {
-      layoutItems.push({ key: `${col}-${row}`, ...columns[col][row] });
+      layoutItems.push({ key: columns[col][row].mediaItem.id, ...columns[col][row] });
     }
   }
 };
@@ -304,7 +298,6 @@ const buildGridLayout = () => {
 
   for (let i = 0; i < VISIBLE_MEDIA_ITEMS.length; i++) {
     const col = i % cols;
-    const row = Math.floor(i / cols);
     const mediaItem = VISIBLE_MEDIA_ITEMS[i];
     const img = mediaItem.image;
     const aspect = img.width / img.height;
@@ -313,7 +306,7 @@ const buildGridLayout = () => {
     const y = colHeights[col];
 
     layoutItems.push({
-      key: `${col}-${row}`,
+      key: mediaItem.id,
       mediaItem,
       post: mediaItem.post,
       image: mediaItem.image,
@@ -349,7 +342,7 @@ const buildFeedLayout = () => {
     const itemH = feedW / aspect;
 
     layoutItems.push({
-      key: `0-${i}`,
+      key: mediaItem.id,
       mediaItem,
       post: mediaItem.post,
       image: mediaItem.image,
@@ -561,30 +554,30 @@ const getIntroDelays = (items) => {
 };
 
 const playIntro = (items) => {
-  if (prefersReducedMotion()) return;
+  if (prefersReducedMotion()) {
+    items.forEach((item) => item.el.classList.remove("is-intro-pending"));
+    return;
+  }
 
   const delays = getIntroDelays(items);
 
+  // Tiles were created hidden (is-intro-pending). Set each one's delay, then
+  // pin that state with one forced layout so every transition starts together.
   items.forEach((item) => {
-    item.el.classList.add("is-intro-pending");
     item.el.style.transitionDelay = `${delays.get(item)}ms`;
   });
-
-  // One forced layout pins the starting state for every tile, so the single
-  // reflow below is enough to start all the transitions together.
   void grid.offsetHeight;
 
-  const clear = () =>
-    items.forEach((item) => {
-      item.el.classList.remove("is-intro-pending");
-      // Drop the stagger delay too, so it can't linger on a later opacity change.
-      item.el.style.transitionDelay = "";
-    });
+  const reveal = () => items.forEach((item) => item.el.classList.remove("is-intro-pending"));
+  // The delay has to outlive the reveal it staggers, then go, so it can't
+  // linger on a later opacity change.
+  const clearDelays = () => items.forEach((item) => { item.el.style.transitionDelay = ""; });
 
-  requestAnimationFrame(clear);
+  requestAnimationFrame(reveal);
   // Background tabs suspend rAF entirely, so a timeout backstop guarantees the
   // tiles can never be stranded at opacity 0 if the tab is never focused.
-  setTimeout(clear, 250);
+  setTimeout(reveal, 250);
+  setTimeout(clearDelays, INTRO_MAX_DELAY_MS + 700);
 };
 
 // --- Twitter image sizing ---
@@ -596,6 +589,8 @@ const twitterImageUrl = (url, size = "small") => {
 };
 
 // --- Virtualized Renderer ---
+
+let renderedGridSize = { w: 0, h: 0 };
 
 const renderVisibleItems = () => {
   const vw = window.innerWidth;
@@ -611,13 +606,18 @@ const renderVisibleItems = () => {
     centerOffsetX = Math.floor((vw - totalWidth) / 2);
   }
 
+  // Scrolling calls this every frame; only touch the grid's size when it changed.
   const contentWidth = Math.max(totalWidth + 48, vw);
   const contentHeight = Math.max(maxColHeight + 48, vh);
-  grid.style.width = `${contentWidth}px`;
-  grid.style.height = `${contentHeight}px`;
+  if (contentWidth !== renderedGridSize.w || contentHeight !== renderedGridSize.h) {
+    grid.style.width = `${contentWidth}px`;
+    grid.style.height = `${contentHeight}px`;
+    renderedGridSize = { w: contentWidth, h: contentHeight };
+  }
 
   const visibleThisFrame = new Set();
   const introItems = [];
+  const reduceMotion = !hasPlayedIntro && prefersReducedMotion();
 
   for (let i = 0; i < layoutItems.length; i++) {
     const item = layoutItems[i];
@@ -638,14 +638,20 @@ const renderVisibleItems = () => {
     if (existing) {
       if (existing.poolEl !== lightboxEl) {
         existing.poolEl.style.transform = `translate3d(${sx}px, ${sy}px, 0)`;
+        // Tiles survive a resize, so their size can change under them.
+        if (existing.w !== item.w || existing.h !== item.h) {
+          existing.poolEl.style.width = `${item.w}px`;
+          existing.poolEl.style.height = `${item.h}px`;
+          existing.w = item.w;
+          existing.h = item.h;
+        }
       }
+      existing.layoutItem = item;
       if (editMode) {
         existing.poolEl.classList.toggle("hidden-post", isMediaHidden(item.mediaItem));
       } else {
         existing.poolEl.classList.remove("hidden-post");
       }
-      existing.screenX = sx;
-      existing.screenY = sy;
     } else {
       const el = acquireElement();
       if (!el) continue;
@@ -683,14 +689,17 @@ const renderVisibleItems = () => {
       activeMap.set(visKey, {
         poolEl: el,
         layoutItem: item,
-        screenX: sx,
-        screenY: sy,
+        w: item.w,
+        h: item.h,
       });
 
       // Only tiles created during the very first render, and only those actually
       // on screen, take part in the intro. Buffered tiles below the fold would
       // otherwise drive the delay spread without the visitor ever seeing it.
       if (!hasPlayedIntro && sy + item.h > scrollTop && sy < scrollTop + vh) {
+        // Hidden from the first paint, so the reveal never has to hide a tile
+        // whose image already faded in.
+        if (!reduceMotion) el.classList.add("is-intro-pending");
         introItems.push({ el, cx: sx + item.w / 2, cy: sy + item.h / 2 });
       }
     }
@@ -1253,21 +1262,20 @@ const onLightboxTouchEnd = (event) => {
 // --- Input Handlers ---
 
 const onMouseDown = (e) => {
-  if (state.lightboxOpen) return;
-  const target = e.target.closest(".grid-item");
-  if (!target) return;
+  if (state.lightboxOpen || e.button !== 0) return;
+  if (!e.target.closest(".grid-item")) return;
 
-  state.isDragging = true;
-  state.hasDragged = false;
-  state.dragStartPosition = { x: e.clientX, y: e.clientY };
-  state.previousMousePosition = { x: e.clientX, y: e.clientY };
+  state.isPressing = true;
+  state.pressStart = { x: e.clientX, y: e.clientY };
 };
 
-const onMouseMove = () => {};
-
 const onMouseUp = (e) => {
-  if (!state.isDragging) return;
-  state.isDragging = false;
+  if (!state.isPressing) return;
+  state.isPressing = false;
+
+  // A press that travelled is a drag or a text selection, not a click.
+  const travelled = Math.hypot(e.clientX - state.pressStart.x, e.clientY - state.pressStart.y);
+  if (travelled > DRAG_THRESHOLD) return;
 
   const target = e.target.closest(".grid-item");
   if (!target || state.lightboxOpen) return;
@@ -1290,17 +1298,64 @@ const onMouseUp = (e) => {
   }
 };
 
-const onTouchStart = () => {};
-const onTouchMove = () => {};
-const onTouchEnd = () => {};
-const onWheel = () => {};
+// --- Scroll anchoring ---
+// A rebuild (resize, layout switch, edit mode) moves every tile. Remembering
+// which one sat at the top of the screen, and putting it back there, keeps the
+// visitor's place instead of dropping them somewhere else in the page.
+
+const releaseAllTiles = () => {
+  for (const [key, entry] of activeMap) {
+    releaseElement(entry.poolEl);
+    elToMediaItem.delete(entry.poolEl);
+    activeMap.delete(key);
+  }
+};
+
+const getScrollAnchor = () => {
+  const top = window.scrollY;
+  if (top <= 0) return null;
+  let best = null;
+  for (const item of layoutItems) {
+    if (item.y + item.h <= top) continue;
+    if (!best || item.y < best.y) best = item;
+  }
+  // Stored as a share of the tile's height, since a rebuild can resize it.
+  return best ? { id: best.mediaItem.id, ratio: (top - best.y) / best.h } : null;
+};
+
+const restoreScrollAnchor = (anchor) => {
+  if (!anchor) return;
+  let item = layoutItemByMediaId.get(anchor.id);
+  if (!item) {
+    // The anchor was hidden by the rebuild; fall back to its nearest visible neighbour.
+    const all = ALL_MEDIA_ITEMS.findIndex((mediaItem) => mediaItem.id === anchor.id);
+    for (let i = all + 1; i < ALL_MEDIA_ITEMS.length && !item; i++) {
+      item = layoutItemByMediaId.get(ALL_MEDIA_ITEMS[i].id);
+    }
+  }
+  if (!item) return;
+  // The grid has to be its new height before the page can scroll that far.
+  grid.style.height = `${Math.max(maxColHeight + 48, window.innerHeight)}px`;
+  renderedGridSize.h = 0;
+  window.scrollTo({ top: Math.max(0, item.y + anchor.ratio * item.h), behavior: "instant" });
+};
+
+let layoutWidth = window.innerWidth;
 
 const onWindowResize = () => {
-  buildLayout();
-  for (const [visKey, entry] of activeMap) {
-    releaseElement(entry.poolEl);
-    activeMap.delete(visKey);
+  // Mobile browsers fire resize whenever the address bar slides in or out.
+  // Only the height changed, so the layout is still right: just render.
+  if (window.innerWidth === layoutWidth) {
+    renderVisibleItems();
+    return;
   }
+  layoutWidth = window.innerWidth;
+
+  // Tiles are keyed by media item, so they stay mounted and simply move and
+  // resize to their new spot. Nothing reloads or fades back in.
+  const anchor = state.lightboxOpen ? null : getScrollAnchor();
+  buildLayout();
+  restoreScrollAnchor(anchor);
   renderVisibleItems();
 };
 
@@ -1389,18 +1444,17 @@ const withGridCrossfade = (mutate, { outMs = 130, inMs = 240 } = {}) => {
 
 const applyLayout = (layout) => {
   if (isTransitioning) return;
+
+  const anchor = getScrollAnchor();
   activeLayout = layout;
 
   withGridCrossfade(() => {
     document.body.classList.remove("layout-masonry", "layout-grid", "layout-feed");
     document.body.classList.add(`layout-${layout}`);
 
-    for (const [visKey, entry] of activeMap) {
-      releaseElement(entry.poolEl);
-      activeMap.delete(visKey);
-    }
-
+    releaseAllTiles();
     buildLayout();
+    restoreScrollAnchor(anchor);
     renderVisibleItems();
   });
 };
@@ -1468,12 +1522,11 @@ const createEditToggle = () => {
     }
 
     // Rebuild to show/hide hidden posts, faded so the pool swap isn't a hard cut.
+    const anchor = getScrollAnchor();
     withGridCrossfade(() => {
-      for (const [visKey, entry] of activeMap) {
-        releaseElement(entry.poolEl);
-        activeMap.delete(visKey);
-      }
+      releaseAllTiles();
       buildLayout();
+      restoreScrollAnchor(anchor);
       renderVisibleItems();
     });
   });
@@ -1940,13 +1993,8 @@ const init = async () => {
   createTopNav();
 
   viewport.addEventListener("mousedown", onMouseDown);
-  viewport.addEventListener("mousemove", onMouseMove);
   viewport.addEventListener("mouseup", onMouseUp);
   viewport.addEventListener("mouseleave", onMouseUp);
-  viewport.addEventListener("wheel", onWheel, { passive: true });
-  viewport.addEventListener("touchstart", onTouchStart, { passive: true });
-  viewport.addEventListener("touchmove", onTouchMove, { passive: true });
-  viewport.addEventListener("touchend", onTouchEnd, { passive: true });
   window.addEventListener("scroll", scheduleVisibleRender, { passive: true });
   window.addEventListener("resize", scheduleLayoutRebuild);
   window.addEventListener("touchstart", onLightboxTouchStart, { passive: true });
