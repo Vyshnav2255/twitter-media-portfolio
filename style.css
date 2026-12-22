@@ -144,14 +144,6 @@ body {
   touch-action: auto;
 }
 
-#viewport.grabbing {
-  cursor: grabbing;
-}
-
-body:is(.layout-grid, .layout-feed) #viewport.grabbing {
-  cursor: ns-resize;
-}
-
 .grid-item {
   position: absolute;
   overflow: hidden;
